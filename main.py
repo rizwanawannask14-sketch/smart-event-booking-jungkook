@@ -28,7 +28,9 @@ class Booking(BaseModel):
 @app.get("/")
 def read_root():
     return FileResponse("index.html")
-
+@app.get("/index.html")
+def home_page():
+    return FileResponse("index.html")
 @app.get("/login.html")
 def login_page():
     return FileResponse("login.html")
