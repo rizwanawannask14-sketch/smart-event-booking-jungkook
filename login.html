@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Login - Smart Event Booking</title>
+<style>
+body{font-family:Arial;background:#f4f4f4;display:flex;justify-content:center;align-items:center;height:100vh;margin:0}
+.box{background:white;padding:30px;border-radius:12px;width:320px;box-shadow:0 4px 20px rgba(0,0,0,0.1);text-align:center}
+input{width:100%;padding:12px;margin:10px 0;border:1px solid #ddd;border-radius:8px;box-sizing:border-box}
+button{width:100%;padding:12px;background:#6a11cb;color:white;border:none;border-radius:8px;cursor:pointer;font-size:16px}
+a{color:#6a11cb;text-decoration:none;font-size:14px}
+</style>
+</head>
+<body>
+<div class="box">
+<h2>Welcome Back 👋</h2>
+<p>Login to book events</p>
+<input type="email" id="email" placeholder="Email" />
+<input type="password" id="pass" placeholder="Password" />
+<button onclick="login()">Login</button>
+<p id="msg"></p>
+<p><a href="index.html">← Back to Events</a></p>
+</div>
+<script>
+function login(){
+  let e = document.getElementById('email').value;
+  let p = document.getElementById('pass').value;
+  if(e && p.length >= 4){
+    localStorage.setItem('user', e);
+    document.getElementById('msg').innerText = "Logged in as " + e + " ✅";
+    setTimeout(()=>{ window.location.href='index.html'; }, 1000);
+  } else {
+    document.getElementById('msg').innerText = "Enter email + password (min 4 chars)";
+  }
+}
+</script>
+</body>
+</html>
