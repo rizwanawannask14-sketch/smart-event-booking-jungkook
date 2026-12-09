@@ -34,7 +34,9 @@ def home_page():
 @app.get("/login.html")
 def login_page():
     return FileResponse("login.html")
-
+@app.get("/booking.html")
+def booking_page():
+    return FileResponse("booking.html")
 @app.get("/login")
 def login_page2():
     return FileResponse("login.html")

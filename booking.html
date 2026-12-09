@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Book Event</title>
+<style>
+body{font-family:Arial;background:#f5f5f5;text-align:center}
+.box{background:white;width:350px;margin:50px auto;padding:25px;border-radius:10px;box-shadow:0 0 10px #ccc}
+input,select{width:90%;padding:10px;margin:8px;border:1px solid #ccc;border-radius:5px}
+button{background:#28a745;color:white;padding:12px;width:95%;border:none;border-radius:5px;font-size:16px;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="box" id="formBox">
+<h2>Book Your Event 🎟️</h2>
+<input id="name" placeholder="Your Name">
+<input id="phone" placeholder="Phone Number">
+<select id="event">
+<option>Tech Fest - ₹500</option>
+<option>Music Concert - ₹1000</option>
+<option>Food Carnival - ₹200</option>
+</select>
+<select id="tickets">
+<option>1 Ticket</option>
+<option>2 Tickets</option>
+<option>3 Tickets</option>
+<option>4 Tickets</option>
+</select>
+<button onclick="bookNow()">Confirm Booking</button>
+<br><br><a href="index.html">← Back to Home</a>
+</div>
+
+<div class="box" id="successBox" style="display:none">
+<h2 style="color:green">✅ Booking Confirmed!</h2>
+<p id="msg"></p>
+<a href="index.html">← Back to Home</a>
+</div>
+
+<script>
+function bookNow(){
+  let name = document.getElementById("name").value;
+  let phone = document.getElementById("phone").value;
+  let event = document.getElementById("event").value;
+  let tickets = document.getElementById("tickets").value;
+  if(name=="" || phone==""){ alert("Please enter Name and Phone"); return; }
+  document.getElementById("formBox").style.display="none";
+  document.getElementById("successBox").style.display="block";
+  document.getElementById("msg").innerHTML = "Thank you <b>"+name+"</b>!<br>You booked <b>"+tickets+"</b> for <b>"+event+"</b><br>We will call you on "+phone;
+}
+</script>
+</body>
+</html>
