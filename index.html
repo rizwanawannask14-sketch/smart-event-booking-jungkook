@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Smart Event Booking</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Arial; background: #f0f2f5; }
+        .header { background: linear-gradient(90deg, #6a11cb, #2575fc); color: white; padding: 25px; text-align: center; }
+        .header h1 { font-size: 32px; }
+        .header p { opacity: 0.9; margin-top: 5px; }
+        .search-box { text-align: center; margin: 20px; }
+        .search-box input { width: 80%; max-width: 500px; padding: 12px 18px; border-radius: 25px; border: 1px solid #ddd; font-size: 16px; outline: none; }
+        .container { max-width: 1100px; margin: auto; padding: 0 15px 30px; }
+        h2 { margin: 20px 0 10px; }
+        .grid { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; }
+        .card { background: white; width: 320px; border-radius: 15px; overflow: hidden; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        .card img { width: 100%; height: 180px; object-fit: cover; }
+        .card-body { padding: 15px; }
+        .card-body h3 { font-size: 20px; }
+        .price { color: #2575fc; font-weight: bold; font-size: 18px; margin: 8px 0; }
+        .card-body button { width: 100%; background: #ff3d00; color: white; border: none; padding: 11px; border-radius: 8px; font-size: 16px; cursor: pointer; font-weight: bold; }
+        .card-body button:hover { background: #e63200; }
+        .booking-card { background: white; padding: 15px; margin: 10px 0; border-radius: 10px; border-left: 5px solid #00c853; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        .badge { background: #fff3e0; color: #ff6d00; padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🎟️ Smart Event Booking</h1>
+        <p>Book Tech Fest, Concerts & Food Events in seconds</p>
+    </div>
+
+    <div class="search-box">
+        <input type="text" id="search" placeholder="🔍 Search events..." onkeyup="filterEvents()">" e.g. Music" onkeyup="filterEvents()" />
+    </div>
+
+    <div class="container">
+        <h2>🔥 Available Events</h2>
+        <div id="events" class="grid">Loading...</div>
+
+        <h2>📋 My Bookings</h2>
+        <div id="booking-list">No bookings yet</div>
+    </div>
+
+    <script>
+        function filterEvents() {
+            let input = document.getElementById("search").value.toLowerCase;
+            let cards = document.querySelectorAll(".event-card");
+
+            cards.forEach(card => {
+            
+                let name = card.innerText.toLowerCase();
+                card.style.display = name.includes(input) ? "block" : "none";
+            });
+        }
+        let allEvents = [];
+        let images = {
+            1: "https://images.unsplash.com/photo-1540575467063-178a50c2df87?w=600",
+            2: "https://images.unsplash.com/photo-1470229722913-7c0e2dbbafd3?w=600",
+            3: "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=600"
+        };
+
+        async function loadEvents() {
+            const res = await fetch("/events");
+            allEvents = await res.json();
+            showEvents(allEvents);
+        }
+
+        function showEvents(events) {
+            const div = document.getElementById("events");
+            div.innerHTML = "";
+            if (events.length === 0) {
+                div.innerHTML = "<p>No events found</p>";
+                return;
+            }
+            for (let i = 0; i < events.length; i++) {
+                let ev = events[i];
+                let img = images[ev.id] || images[1];
+                div.innerHTML += '<div class="card event-card"><img src="' + img + '"><div class="card-body"><span class="badge">LIVE</span><h3>' + ev.name + '</h3><p>Join 500+ people | Sangareddy</p><div class="price">Rs. ' + ev.price + '</div><button onclick="bookEvent(' + ev.id + ', \'' + ev.name + '\', ' + ev.price + ')">Book Now</button></div></div>';
+            }
+        }
+        function filterEvents() {
+            let q = document.getElementById("search").value.toLowerCase();
+            let filtered = [];
+            for (let i = 0; i < allEvents.length; i++) {
+                if (allEvents[i].name.toLowerCase().includes(q)) {
+                    filtered.push(allEvents[i]);
+                }
+            }
+            showEvents(filtered);
+        }
+
+        async function bookEvent(id, name, price) {
+            const res = await fetch("/book", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ event_id: id, event_name: name, price: price })
+            });
+            const data = await res.json();
+            alert(data.message);
+            loadBookings();
+        }
+
+        async function loadBookings() {
+            const res = await fetch("/bookings");
+            const bookings = await res.json();
+            const div = document.getElementById("booking-list");
+            if (bookings.length === 0) {
+                div.innerHTML = "No bookings yet";
+            } else {
+                div.innerHTML = "";
+                for (let i = 0; i < bookings.length; i++) {
+                    div.innerHTML += '<div class="booking-card">✅ <b>' + bookings[i].event_name + '</b> - Rs. ' + bookings[i].price + ' | Confirmed <button onClick="cancelBooking('+ bookings[i].event_id + ')" style="background:#ff1744;color:white;border:none;padding:6px 12px;border-radius:5px;cursor:pointer;margin-left:10px;">Cancel</button></div>';
+                }
+            }
+        }
+        async function cancelBooking(event_id) {
+            if (!confirm("Are you sure you want to cancel?")) return;
+            const res = await fetcg("/book/" + event_id, {method: "DELETE"});
+            const data = await res.json();
+            alert(data.message);
+            loadBookings();
+        }
+        loadEvents();
+        loadBookings();
+    </script>
+</body>
+</html>
