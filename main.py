@@ -26,6 +26,12 @@ class Booking(BaseModel):
     price: int
 
 @app.get("/")
+@app.get("/login.html")
+def login_page():
+    return FileResponse("login.html")
+@app.get("/login")
+def login_page2():
+    return FileResponse("login.html")
 def read_root():
     return FileResponse("index.html")
 
