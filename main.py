@@ -1,233 +1,283 @@
-from fastapi import FastAPI, HTTPException, Header, Request
-from fastapi.responses import HTMLResponse
-from fastapi.middleware.cors import CORSMiddleware
+import sqlite3, hashlib, uuid, time, os, json
+from fastapi import FastAPI, Header
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 from typing import Optional
-import sqlite3, uuid, json, os
-from datetime import datetime, timedelta
 
 app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-DB = "bookings.db"
+DB = "trustvault.db"
 
 def db():
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     return c
 
-def init_db():
+def init():
     c = db()
-    c.execute("""CREATE TABLE IF NOT EXISTS events
-        (id INTEGER PRIMARY KEY, name TEXT, date TEXT, time TEXT, venue TEXT, seats INTEGER)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS bookings
-        (id TEXT PRIMARY KEY, event_id INTEGER, event_name TEXT, name TEXT, email TEXT,
-         phone TEXT, tickets INTEGER, user_id TEXT, status TEXT, created_at TEXT)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS holds
-        (id TEXT PRIMARY KEY, event_id INTEGER, tickets INTEGER, user_id TEXT,
-         status TEXT, expires_at TEXT)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS idem
-        (key TEXT PRIMARY KEY, response TEXT)""")
-    # Seed events if empty
-    if c.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
-        seed = [
-            (1, "Tech Conference 2026", "2026-02-15", "10:00 AM", "Hyderabad Convention Center", 100),
-            (2, "Music Fest", "2026-03-01", "6:00 PM", "Guntur Grounds", 200),
-            (3, "Startup Meetup", "2026-03-10", "5:00 PM", "Vijayawada Hall", 50),
-        ]
-        c.executemany("INSERT INTO events VALUES (?,?,?,?,?,?)", seed)
-    c.commit(); c.close()
+    c.execute("CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, pw TEXT, created REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, owner TEXT, title TEXT, content TEXT, created REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS shares(id TEXT PRIMARY KEY, doc_id TEXT, user_id TEXT, perm TEXT, created REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, created REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT, action TEXT, doc_id TEXT, ts REAL, prev_hash TEXT, hash TEXT)")
+    c.commit()
+    c.close()
+init()
 
-init_db()
+def audit(actor, action, doc_id):
+    c = db()
+    last = c.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+    prev = last["hash"] if last else "GENESIS"
+    ts = time.time()
+    raw = prev + str(actor) + action + str(doc_id) + str(ts)
+    h = hashlib.sha256(raw.encode()).hexdigest()
+    c.execute("INSERT INTO audit(actor,action,doc_id,ts,prev_hash,hash) VALUES(?,?,?,?,?,?)", (actor, action, doc_id, ts, prev, h))
+    c.commit()
+    c.close()
 
-EVENTS = [
-    {"id": 1, "name": "Tech Conference 2026", "date": "2026-02-15", "time": "10:00 AM", "venue": "Hyderabad Convention Center", "seats": 100},
-    {"id": 2, "name": "Music Fest", "date": "2026-03-01", "time": "6:00 PM", "venue": "Guntur Grounds", "seats": 200},
-    {"id": 3, "name": "Startup Meetup", "date": "2026-03-10", "time": "5:00 PM", "venue": "Vijayawada Hall", "seats": 50},
-]
+def get_user(token: Optional[str]):
+    if not token:
+        return None
+    c = db()
+    r = c.execute("SELECT * FROM sessions WHERE token=?", (token,)).fetchone()
+    c.close()
+    return r["user_id"] if r else None
 
-class Booking(BaseModel):
-    event_id: int
-    event_name: str
-    name: str
+def hash_pw(pw):
+    return hashlib.sha256(pw.encode()).hexdigest()
+
+class Signup(BaseModel):
     email: str
-    phone: str
-    tickets: int
-    user_id: Optional[str] = "guest"
-    hold_id: Optional[str] = None
-
-class HoldReq(BaseModel):
-    event_id: int
-    tickets: int
-    user_id: Optional[str] = "guest"
-
-def get_event(event_id: int):
-    c = db()
-    r = c.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
-    c.close()
-    return r
-
-def booked_seats(event_id: int):
-    c = db()
-    # confirmed bookings + active holds
-    b = c.execute("SELECT COALESCE(SUM(tickets),0) FROM bookings WHERE event_id=? AND status='confirmed'", (event_id,)).fetchone()[0]
-    now = datetime.utcnow().isoformat()
-    h = c.execute("SELECT COALESCE(SUM(tickets),0) FROM holds WHERE event_id=? AND status='active' AND expires_at>?", (event_id, now)).fetchone()[0]
-    c.close()
-    return b + h
-
-def expire_holds():
-    c = db()
-    now = datetime.utcnow().isoformat()
-    c.execute("UPDATE holds SET status='expired' WHERE status='active' AND expires_at<=?", (now,))
-    c.commit(); c.close()
-
-
-@app.get("/", response_class=HTMLResponse)
-def home():
-    for p in ["index.html", "backend/index.html"]:
-        if os.path.exists(p):
-            return open(p).read()
-        return "<h1>Smart Event Booking API Running</h1>"
-
-@app.get("/booking", response_class=HTMLResponse)
-def booking_page():
-    return open("booking.html").read()
-
-@app.get("/login", response_class=HTMLResponse)
-def login_page():
-    return open("login.html").read()
-
-@app.get("/events")
-def get_events():
-    expire_holds()
-    c = db()
-    rows = c.execute("SELECT * FROM events").fetchall()
-    c.close()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["available"] = d["seats"] - booked_seats(d["id"])
-        out.append(d)
-    return out
-
-# G2: CREATE HOLD - 5 min
-@app.post("/holds")
-def create_hold(h: HoldReq):
-    expire_holds()
-    ev = get_event(h.event_id)
-    if not ev:
-        raise HTTPException(404, "Event not found")
-    if h.tickets <= 0:
-        raise HTTPException(400, "Tickets must be > 0")
-    avail = ev["seats"] - booked_seats(h.event_id)
-    if h.tickets > avail:
-        raise HTTPException(409, f"Only {avail} seats left")
-    hid = str(uuid.uuid4())
-    exp = (datetime.utcnow() + timedelta(minutes=5)).isoformat()
-    c = db()
-    c.execute("INSERT INTO holds VALUES (?,?,?,?,?,?)", (hid, h.event_id, h.tickets, h.user_id, "active", exp))
-    c.commit(); c.close()
-    return {"hold_id": hid, "event_id": h.event_id, "tickets": h.tickets, "expires_at": exp, "status": "active"}
-
-# G2: CONFIRM HOLD -> BOOKING
-@app.post("/holds/{hold_id}/confirm")
-def confirm_hold(hold_id: str, booking: Booking, request: Request, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key")):
-    expire_holds()
-    # G3: Idempotency - same key returns same result, no double booking
-    if idempotency_key:
-        c = db()
-        row = c.execute("SELECT response FROM idem WHERE key=?", (idempotency_key,)).fetchone()
-        c.close()
-        if row:
-            return json.loads(row["response"])
-    c = db()
-    hold = c.execute("SELECT * FROM holds WHERE id=?", (hold_id,)).fetchone()
-    c.close()
-    if not hold or hold["status"] != "active":
-        raise HTTPException(409, "Hold expired or not found. Create a new hold.")
-    if hold["event_id"] != booking.event_id:
-        raise HTTPException(400, "Hold does not match event")
-    bid = str(uuid.uuid4())
-    c = db()
-    c.execute("INSERT INTO bookings VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (bid, booking.event_id, booking.event_name, booking.name, booking.email, booking.phone, booking.tickets, booking.user_id, "confirmed", datetime.utcnow().isoformat()))
-    c.execute("UPDATE holds SET status='confirmed' WHERE id=?", (hold_id,))
-    c.commit(); c.close()
-    resp = {"message": f"Booked {booking.event_name} successfully!", "booking_id": bid, "hold_id": hold_id, "status": "confirmed"}
-    if idempotency_key:
-        c = db()
-        c.execute("INSERT OR IGNORE INTO idem VALUES (?,?)", (idempotency_key, json.dumps(resp)))
-        c.commit(); c.close()
-    return resp
-
-# Old /book kept for compatibility - creates direct booking with idempotency
-@app.post("/book")
-def book_event(booking: Booking, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key")):
-    expire_holds()
-    if idempotency_key:
-        c = db()
-        row = c.execute("SELECT response FROM idem WHERE key=?", (idempotency_key,)).fetchone()
-        c.close()
-        if row:
-            return json.loads(row["response"])
-    ev = get_event(booking.event_id)
-    if not ev:
-        raise HTTPException(404, "Event not found")
-    avail = ev["seats"] - booked_seats(booking.event_id)
-    if booking.tickets > avail:
-        raise HTTPException(409, f"Only {avail} seats left")
-    bid = str(uuid.uuid4())
-    c = db()
-    c.execute("INSERT INTO bookings VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (bid, booking.event_id, booking.event_name, booking.name, booking.email, booking.phone, booking.tickets, booking.user_id, "confirmed", datetime.utcnow().isoformat()))
-    c.commit(); c.close()
-    resp = {"message": f"Booked {booking.event_name} successfully!", "booking_id": bid, "status": "confirmed"}
-    if idempotency_key:
-        c = db()
-        c.execute("INSERT OR IGNORE INTO idem VALUES (?,?)", (idempotency_key, json.dumps(resp)))
-        c.commit(); c.close()
-    return resp
-
-@app.get("/bookings")
-def get_bookings(user_id: Optional[str] = None):
-    c = db()
-    if user_id:
-        rows = c.execute("SELECT * FROM bookings WHERE user_id=?", (user_id,)).fetchall()
-    else:
-        rows = c.execute("SELECT * FROM bookings").fetchall()
-    c.close()
-    return [dict(r) for r in rows]
-
-# G4: CANCEL - only owner can cancel
-@app.delete("/book/{event_id}")
-def cancel_booking(event_id: int, x_user_id: Optional[str] = Header(None, alias="X-User-Id"), user_id: Optional[str] = None):
-    caller = x_user_id or user_id or "guest"
-    c = db()
-    rows = c.execute("SELECT * FROM bookings WHERE event_id=? AND status='confirmed'", (event_id,)).fetchall()
-    if not rows:
-        c.close()
-        raise HTTPException(404, "Booking not found")
-    # Find one owned by caller
-    target = None
-    for r in rows:
-        if r["user_id"] == caller:
-            target = r
-            break
-    if not target:
-        c.close()
-        raise HTTPException(403, "You can only cancel your own booking")
-    c.execute("UPDATE bookings SET status='cancelled' WHERE id=?", (target["id"],))
-    c.commit(); c.close()
-    return {"message": f"Cancelled {target['event_name']}"}
+    password: str
+class Login(BaseModel):
+    email: str
+    password: str
+class DocIn(BaseModel):
+    title: str
+    content: str
+class ShareIn(BaseModel):
+    email: str
+    permission: str
+class RevokeIn(BaseModel):
+    email: str
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "db": "sqlite", "file": DB}
+    return {"status": "ok", "db": "sqlite"}
+
+@app.post("/signup")
+def signup(b: Signup):
+    c = db()
+    uid = str(uuid.uuid4())
+    try:
+        c.execute("INSERT INTO users VALUES(?,?,?,?)", (uid, b.email, hash_pw(b.password), time.time()))
+        c.commit()
+    except:
+        c.close()
+        return JSONResponse({"error": "email exists"}, status_code=400)
+    c.close()
+    audit(uid, "signup", "")
+    return {"user_id": uid, "email": b.email}
+
+@app.post("/login")
+def login(b: Login):
+    c = db()
+    u = c.execute("SELECT * FROM users WHERE email=? AND pw=?", (b.email, hash_pw(b.password))).fetchone()
+    c.close()
+    if not u:
+        return JSONResponse({"error": "invalid login"}, status_code=401)
+    token = str(uuid.uuid4())
+    c = db()
+    c.execute("INSERT INTO sessions VALUES(?,?,?)", (token, u["id"], time.time()))
+    c.commit()
+    c.close()
+    audit(u["id"], "login", "")
+    return {"token": token, "user_id": u["id"], "email": u["email"]}
+
+@app.post("/documents")
+def upload(b: DocIn, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    did = str(uuid.uuid4())
+    c = db()
+    c.execute("INSERT INTO docs VALUES(?,?,?,?,?)", (did, uid, b.title, b.content, time.time()))
+    c.commit()
+    c.close()
+    audit(uid, "upload", did)
+    return {"doc_id": did, "title": b.title}
+
+@app.get("/documents")
+def my_docs(x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    c = db()
+    owned = c.execute("SELECT * FROM docs WHERE owner=?", (uid,)).fetchall()
+    shared = c.execute("SELECT…docs.*, shares.perm as perm FROM docs JOIN shares ON shares.doc_id=docs.id WHERE shares.user_id=?", (uid,)).fetchall()
+    c.close()
+    return {"owned": [{"id": r["id"], "title": r["title"]} for r in owned], "shared": [{"id": r["id"], "title": r["title"], "permission": r["perm"]} for r in shared]}
+
+def can_access(uid, did):
+    c = db()
+    d = c.execute("SELECT * FROM docs WHERE id=?", (did,)).fetchone()
+    if not d:
+        c.close()
+        return None, None
+    if d["owner"] == uid:
+        c.close()
+        return d, "owner"
+    s = c.execute("SELECT * FROM shares WHERE doc_id=? AND user_id=?", (did, uid)).fetchone()
+    c.close()
+    if s:
+        return d, s["perm"]
+    return d, None
+
+@app.get("/documents/{did}")
+def view_doc(did: str, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    d, perm = can_access(uid, did)
+    if not d:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not perm:
+        audit(uid, "view_denied", did)
+        return JSONResponse({"error": "forbidden - not shared with you"}, status_code=403)
+    audit(uid, "view", did)
+    return {"id": d["id"], "title": d["title"], "preview": d["content"][:200], "permission": perm}
+
+@app.get("/documents/{did}/download")
+def download_doc(did: str, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    d, perm = can_access(uid, did)
+    if not d:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if perm not in ["owner", "download"]:
+        audit(uid, "download_denied", did)
+        return JSONResponse({"error": "forbidden - view only, cannot download"}, status_code=403)
+    audit(uid, "download", did)
+    return {"id": d["id"], "title": d["title"], "content": d["content"]}
+
+@app.post("/documents/{did}/share")
+def share_doc(did: str, b: ShareIn, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    c = db()
+    d = c.execute("SELECT * FROM docs WHERE id=?", (did,)).fetchone()
+    if not d:
+        c.close()
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if d["owner"] != uid:
+        c.close()
+        audit(uid, "share_denied_not_owner", did)
+        return JSONResponse({"error": "forbidden - only owner can share"}, status_code=403)
+    if b.permission not in ["view", "download"]:
+        c.close()
+        return JSONResponse({"error": "permission must be view or download"}, status_code=400)
+    target = c.execute("SELECT * FROM users WHERE email=?", (b.email,)).fetchone()
+    if not target:
+        c.close()
+        return JSONResponse({"error": "user not found"}, status_code=404)
+    c.execute("DELETE FROM shares WHERE doc_id=? AND user_id=?", (did, target["id"]))
+    c.execute("INSERT INTO shares VALUES(?,?,?,?,?)", (str(uuid.uuid4()), did, target["id"], b.permission, time.time()))
+    c.commit()
+    c.close()
+    audit(uid, "share_" + b.permission + "to" + b.email, did)
+    return {"ok": True, "shared_with": b.email, "permission": b.permission}
+
+@app.post("/documents/{did}/revoke")
+def revoke_doc(did: str, b: RevokeIn, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    c = db()
+    d = c.execute("SELECT * FROM docs WHERE id=?", (did,)).fetchone()
+    if not d:
+        c.close()
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if d["owner"] != uid:
+        c.close()
+        audit(uid, "revoke_denied_not_owner", did)
+        return JSONResponse({"error": "forbidden - only owner can revoke"}, status_code=403)
+    target = c.execute("SELECT * FROM users WHERE email=?", (b.email,)).fetchone()
+    if not target:
+        c.close()
+        return JSONResponse({"error": "user not found"}, status_code=404)
+    c.execute("DELETE FROM shares WHERE doc_id=? AND user_id=?", (did, target["id"]))
+    c.commit()
+    c.close()
+    audit(uid, "revoke_from_" + b.email, did)
+    return {"ok": True, "revoked": b.email}
+
+@app.delete("/documents/{did}")
+def delete_doc(did: str, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    c = db()
+    d = c.execute("SELECT * FROM docs WHERE id=?", (did,)).fetchone()
+    if not d:
+        c.close()
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if d["owner"] != uid:
+        c.close()
+        audit(uid, "delete_denied_not_owner", did)
+        return JSONResponse({"error": "forbidden - only owner can delete"}, status_code=403)
+    c.execute("DELETE FROM shares WHERE doc_id=?", (did,))
+    c.execute("DELETE FROM docs WHERE id=?", (did,))
+    c.commit()
+    c.close()
+    audit(uid, "delete", did)
+    return {"ok": True, "deleted": did}
+
+@app.get("/documents/{did}/audit")
+def doc_audit(did: str, x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    c = db()
+    d = c.execute("SELECT * FROM docs WHERE id=?", (did,)).fetchone()
+    if not d:
+        c.close()
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if d["owner"] != uid:
+        c.close()
+        return JSONResponse({"error": "forbidden - only owner can view audit"}, status_code=403)
+    rows = c.execute("SELECT * FROM audit WHERE doc_id=? ORDER BY id", (did,)).fetchall()
+    c.close()
+    audit(uid, "view_audit", did)
+    return {"audit": [{"actor": r["actor"], "action": r["action"], "doc_id": r["doc_id"], "ts": r["ts"], "hash": r["hash"]} for r in rows]}
+
+@app.get("/audit/verify")
+def verify_audit(x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "forbidden - only owner can view audit"}, status_code=403)
+    rows = c.execute("SELECT * FROM audit WHERE doc_id=? ORDER BY id", (did,)).fetchall()
+    c.close()
+    audit(uid, "view_audit", did)
+    return {"audit": [{"actor": r["actor"], "action": r["action"], "doc_id": r["doc_id"], "ts": r["ts"], "hash": r["hash"]} for r in rows]}
+
+@app.get("/audit/verify")
+def verify_audit(x_token: Optional[str] = Header(None, alias="X-Token")):
+    uid = get_user(x_token)
+    if not uid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    c = db()
+    rows = c.execute("SELECT * FROM audit ORDER BY id").fetchall()
+    c.close()
+    prev = "GENESIS"
+    for r in rows:
+        raw = prev + str(r["actor"]) + r["action"] + str(r["doc_id"]) + str(r["ts"])
+        h = hashlib.sha256(raw.encode()).hexdigest()
+        if h != r["hash"]:
+            return {"tampered": True, "at_id": r["id"]}
+        prev = r["hash"]
+    return {"tampered": False, "entries": len(rows)}
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return "<h1>TrustVault API Running</h1><p>Use /docs for API. Endpoints: signup, login, documents, share, revoke, audit</p>"
